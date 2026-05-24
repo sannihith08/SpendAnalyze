@@ -173,16 +173,29 @@ def parse_statement_dates(series: pd.Series) -> pd.Series:
 def read_statement(uploaded_file) -> pd.DataFrame:
     file_name = uploaded_file.name.lower()
     payload = uploaded_file.getvalue()
+    head = payload[:16]
+    is_ole_xls = head.startswith(b"\xD0\xCF\x11\xE0")
+    is_zip_xlsx = head.startswith(b"PK")
+    is_html = b"<html" in payload[:500].lower() or b"<table" in payload[:1000].lower()
 
-    if file_name.endswith(".csv"):
-        raw = pd.read_csv(io.BytesIO(payload), header=None)
-    elif file_name.endswith(".xlsx"):
+    if file_name.endswith(".csv") and not is_ole_xls and not is_zip_xlsx:
+        try:
+            raw = pd.read_csv(io.BytesIO(payload), header=None)
+        except UnicodeDecodeError:
+            raw = pd.read_csv(io.BytesIO(payload), header=None, encoding="latin1")
+    elif file_name.endswith(".xlsx") or is_zip_xlsx:
         raw = pd.read_excel(io.BytesIO(payload), header=None, engine="openpyxl")
-    elif file_name.endswith(".xls"):
+    elif file_name.endswith(".xls") or is_ole_xls or is_html:
         try:
             raw = pd.read_excel(io.BytesIO(payload), header=None, engine="xlrd")
-        except Exception:
-            tables = pd.read_html(io.BytesIO(payload), header=None)
+        except Exception as excel_error:
+            if not is_html:
+                raise ValueError(
+                    "This looks like a binary .xls file but could not be read. "
+                    "Please close the file in Excel and upload again, or save it as .xlsx/.csv."
+                ) from excel_error
+            html_text = payload.decode("latin1", errors="ignore")
+            tables = pd.read_html(io.StringIO(html_text), header=None)
             if not tables:
                 raise ValueError("Could not read XLS statement. Install xlrd or export the statement as CSV/XLSX.")
             raw = max(tables, key=len)
